@@ -1,0 +1,70 @@
+name: stock-advisor-tests
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_DB: stock_advisor_test
+      POSTGRES_PASSWORD: test-only-not-a-secret
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U postgres -d stock_advisor_test']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  migrate:
+    image: stock-advisor-api:local
+    build: {context: ., dockerfile: apps/api/Dockerfile}
+    environment: &testenv
+      DATABASE_URL: postgresql+psycopg://postgres:test-only-not-a-secret@postgres/stock_advisor_test
+      INTERNAL_API_TOKEN: isolated-test-token
+      OPENAI_API_KEY: ''
+      ALLOW_TEST_FIXTURES: 'true'
+    command: [alembic, upgrade, head]
+    depends_on:
+      postgres: {condition: service_healthy}
+  backend-tests:
+    image: stock-advisor-api:local
+    environment: *testenv
+    command: [pytest, -q, tests]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+  api:
+    image: stock-advisor-api:local
+    environment: *testenv
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://localhost:8000/health", timeout=3)']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  fixtures:
+    image: stock-advisor-api:local
+    environment: *testenv
+    command: [python, -m, app.cli, test-fixtures]
+    depends_on:
+      api: {condition: service_healthy}
+  web:
+    image: stock-advisor-web:local
+    build: {context: apps/web, target: runner}
+    environment:
+      API_URL: http://api:8000
+      INTERNAL_API_TOKEN: isolated-test-token
+      APP_ORIGINS: http://web:3000
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      fixtures: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:3000").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  e2e:
+    build: {context: apps/web, dockerfile: Dockerfile.test}
+    environment:
+      BASE_URL: http://web:3000
+    volumes:
+      - ./local-data/test-results:/app/test-results
+    command: [sh, -c, 'npm test && npm run e2e']
+    depends_on:
+      web: {condition: service_healthy}

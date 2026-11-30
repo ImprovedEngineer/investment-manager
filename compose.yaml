@@ -1,0 +1,96 @@
+name: stock-advisor
+x-api: &api
+  image: stock-advisor-api:local
+  build:
+    context: .
+    dockerfile: apps/api/Dockerfile
+  environment: &environment
+    DATABASE_URL: postgresql+psycopg://stock_app:${POSTGRES_APP_PASSWORD:?Run scripts/setup.ps1}@postgres:5432/stock_advisor
+    INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Run scripts/setup.ps1}
+    OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.1-sol}
+    OPENAI_MONTHLY_BUDGET_USD: ${OPENAI_MONTHLY_BUDGET_USD:-100}
+    OPENAI_PER_JOB_BUDGET_USD: ${OPENAI_PER_JOB_BUDGET_USD:-4}
+    SEC_USER_AGENT: ${SEC_USER_AGENT:-StockAdvisor personal-research contact@example.invalid}
+    PYTHONUNBUFFERED: '1'
+  networks: [internal]
+  restart: unless-stopped
+  init: true
+  security_opt: ['no-new-privileges:true']
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_DB: stock_advisor
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/setup.ps1}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Run scripts/setup.ps1}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/init-db.sh:/docker-entrypoint-initdb.d/10-app.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U postgres -d stock_advisor']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+    restart: unless-stopped
+  migrate:
+    <<: *api
+    environment:
+      <<: *environment
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:?Run scripts/setup.ps1}@postgres:5432/stock_advisor
+    command: [alembic, upgrade, head]
+    restart: 'no'
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    <<: *api
+    volumes:
+      - ./local-data/backtests:/data/backtests:ro
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://localhost:8000/health", timeout=3)']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  worker:
+    <<: *api
+    command: [python, -m, app.workers.runner]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, app.cli, worker-health]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+  web:
+    image: stock-advisor-web:local
+    build:
+      context: apps/web
+      target: runner
+    environment:
+      API_URL: http://api:8000
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?Run scripts/setup.ps1}
+      APP_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+      HOSTNAME: 0.0.0.0
+      PORT: '3000'
+      NEXT_TELEMETRY_DISABLED: '1'
+    ports: ['127.0.0.1:3000:3000']
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:3000").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+    restart: unless-stopped
+    init: true
+    security_opt: ['no-new-privileges:true']
+networks:
+  internal:
+volumes:
+  postgres-data:
+  legacy-archive:

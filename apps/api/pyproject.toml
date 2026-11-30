@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=78"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "stock-advisor-api"
+version = "2.0.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115,<1", "uvicorn>=0.34,<1", "pydantic>=2.11,<3",
+  "pydantic-settings>=2.8,<3", "SQLAlchemy>=2.0.40,<2.1", "alembic>=1.15,<2",
+  "psycopg[binary]>=3.2,<4", "pandas>=2.2,<3", "numpy>=2.2,<3",
+  "yfinance>=1.7,<2", "exchange-calendars>=4.13,<5", "tzdata>=2025.2",
+  "openai>=2,<3", "httpx>=0.28,<1", "feedparser>=6,<7", "defusedxml>=0.7,<1",
+  "pytest>=8,<10", "pypdf>=7.0.1,<8"
+]
+[tool.setuptools.packages.find]
+include = ["app*"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
